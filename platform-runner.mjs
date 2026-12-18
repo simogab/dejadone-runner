@@ -45,7 +45,10 @@ if (CONTAINER) {
   const t = sh0(process.execPath, [new URL("./sandbox-test.mjs", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"),
     "--container", "docker", "--runner", runner]);
   console.log((t.stdout || "") + (t.stderr || ""));
-  if (t.status !== 0) { console.error("Sandbox self-test failed: nothing runs, nothing is posted."); process.exit(1); }
+  if (t.status !== 0) {
+    if (!/::error/.test(t.stdout || "")) console.log(`::error title=Sandbox self-test::exit ${t.status}: ${String((t.stderr || "") + (t.stdout || "")).replace(/\s+/g, " ").slice(-400)}`);
+    console.error("Sandbox self-test failed: nothing runs, nothing is posted."); process.exit(1);
+  }
 }
 
 const only = opt("--only", "");
@@ -89,7 +92,11 @@ for (const { id } of queue.entries) {
     sh("sudo", ["pkill", "-9", "-u", "nobody"]); // nothing the checks started survives to touch the receipt
   }
   process.stdout.write((run.stdout || "").split("\n").filter((l) => /PASS|FAIL|checks passed|Environment/.test(l)).map((l) => `  ${id}: ${l}`).join("\n") + "\n");
-  if (!existsSync(receiptPath)) { console.log(`  ${id}: no receipt (${(run.stderr || "").slice(0, 200)})`); bad++; continue; }
+  if (!existsSync(receiptPath)) {
+    console.log(`  ${id}: no receipt (${(run.stderr || "").slice(0, 200)})`); bad++;
+    if (process.env.GITHUB_ACTIONS) console.log(`::warning title=${id}::no receipt: ${String(run.stderr || run.stdout || "").replace(/\s+/g, " ").slice(-300)}`);
+    continue;
+  }
   const rec = JSON.parse(readFileSync(receiptPath, "utf8"));
   if (!POST) { console.log(`  ${id}: receipt written, not posted (--local without --post).`); continue; }
   const res = await fetch(`${BASE}/v1/platform-runs`, {
@@ -101,3 +108,4 @@ for (const { id } of queue.entries) {
 }
 rmSync(work, { recursive: true, force: true });
 console.log(`Done: ${ok} recorded, ${bad} problems.`);
+if (process.env.GITHUB_ACTIONS) console.log(`::notice title=Reruns::${ok} entries recorded, ${bad} problems`);
