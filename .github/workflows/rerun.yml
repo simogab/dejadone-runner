@@ -3,18 +3,23 @@ on:
   schedule:
     - cron: "17 4 * * *"   # daily; GitHub pauses schedules after 60 days without repo activity
   workflow_dispatch:
+  push:
+    branches: [main]       # a runner change is tested (self-test + reruns) right away
 permissions:
   contents: read
+concurrency:
+  group: reruns
+  cancel-in-progress: false
 jobs:
   rerun:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Rerun checks offline
-        run: node platform-runner.mjs --limit 20
+      - name: Sandbox self-test, then rerun checks in containers
+        run: node platform-runner.mjs --limit 25
         env:
           RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}

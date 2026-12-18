@@ -1,13 +1,15 @@
 // DejaDone platform runner: rerun entries' checks in a clean, offline sandbox and record the result.
 //
-// Where it runs: a GitHub Actions job in a public repo (fresh Ubuntu VM per run, public logs). Per entry:
-//   1. fetch the entry (network on), install its pip requirements into a private folder (network on)
-//   2. run the checks with run-checks.mjs inside a network namespace with no network (`unshare --net`),
-//      as user `nobody` (cannot read this process's environment, so not RUNNER_TOKEN), with a clean env
-//   3. kill everything `nobody` left behind, then read the receipt and send it to DejaDone
+// Where it runs: a GitHub Actions job in a public repo (fresh Ubuntu VM per run, public logs).
+// Container mode (default): first sandbox-test.mjs tries 11 escapes (network, writes, user, capabilities, secrets,
+// timeout, memory) through the same run-checks.mjs; if one succeeds, nothing is run or posted. Then per entry
+// run-checks.mjs --container docker runs every check in its own throwaway container: no network, read-only root,
+// read-only code, 1 CPU, 512 MB, 128 processes, user 65534, no capabilities. Requirements are installed as wheels
+// in a separate container. The receipt records all of it (receipt.isolation).
+// --no-container: the older mode (unshare --net + user nobody on the VM), kept as a fallback.
 // The server recomputes the hashes and derives pass/fail itself; this script's word is not trusted.
 //
-// Usage:  RUNNER_TOKEN=... node platform-runner.mjs [--limit 10] [--base https://dejadone.dev]
+// Usage:  RUNNER_TOKEN=... node platform-runner.mjs [--limit 10] [--base https://dejadone.dev] [--no-container]
 //         node platform-runner.mjs --local [--post] [--only sol_x]   (testing on a dev machine: NO isolation)
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -26,13 +28,25 @@ if (POST && !TOKEN) { console.error("RUNNER_TOKEN is not set."); process.exit(2)
 
 const LOG_URL = process.env.GITHUB_RUN_ID
   ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}` : null;
+const CONTAINER = !LOCAL && !flag("--no-container");
 const EXECUTOR = LOCAL ? "local-test (no isolation)" : "github-actions";
-const SANDBOX = LOCAL ? "local test, no isolation" : "fresh VM + unshare --net + user nobody + timeout";
+const SANDBOX = LOCAL ? "local test, no isolation" : CONTAINER
+  ? "fresh VM, container per check: no network, read-only, limits, self-test passed"
+  : "fresh VM + unshare --net + user nobody + timeout";
 
 const work = join(tmpdir(), `prn-${Date.now()}`);
 mkdirSync(work, { recursive: true });
 const runner = join(work, "run-checks.mjs");
 writeFileSync(runner, await (await fetch(`${BASE}/run-checks.mjs`, { headers: H })).text());
+
+const sh0 = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: "utf8", timeout: 900000, maxBuffer: 8 << 20, ...o });
+if (CONTAINER) {
+  // The sandbox must prove itself on this machine, with this runner, before any entry runs.
+  const t = sh0(process.execPath, [new URL("./sandbox-test.mjs", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"),
+    "--container", "docker", "--runner", runner]);
+  console.log((t.stdout || "") + (t.stderr || ""));
+  if (t.status !== 0) { console.error("Sandbox self-test failed: nothing runs, nothing is posted."); process.exit(1); }
+}
 
 const only = opt("--only", "");
 const queue = only ? { entries: [{ id: only }] }
@@ -54,7 +68,7 @@ for (const { id } of queue.entries) {
   const venv = join(dir, "venv"), win = process.platform === "win32";
   const vbin = join(venv, win ? "Scripts" : "bin");
   let PATHV = process.env.PATH;
-  if (pkgs.length) {
+  if (pkgs.length && !CONTAINER) {
     sh(win ? "python" : "python3", ["-m", "venv", venv]);
     const r = sh(join(vbin, win ? "python.exe" : "python"), ["-m", "pip", "install", "--quiet", "--disable-pip-version-check", ...pkgs]);
     console.log(`  ${id}: pip ${pkgs.join(" ")} -> ${r.status === 0 ? "ok" : "FAILED " + (r.stderr || "").slice(0, 200)}`);
@@ -62,10 +76,12 @@ for (const { id } of queue.entries) {
   }
 
   const receiptPath = join(dir, "receipt.json");
-  const args = [runner, id, "--yes", "--entry-file", join(dir, "entry.json"), "--receipt-out", receiptPath, "--sandbox", SANDBOX, "--timeout", "20"];
+  const args = [runner, id, "--yes", "--entry-file", join(dir, "entry.json"), "--receipt-out", receiptPath, "--sandbox", SANDBOX, "--timeout", "20",
+    ...(CONTAINER ? ["--container", "docker"] : [])];
   const cleanEnv = { PATH: PATHV, HOME: dir, ...(pkgs.length ? { VIRTUAL_ENV: venv } : {}), ...(win ? { SystemRoot: process.env.SystemRoot } : {}) };
   let run;
   if (LOCAL) run = sh(process.execPath, args, { env: cleanEnv });
+  else if (CONTAINER) run = sh(process.execPath, args, { env: cleanEnv, timeout: 1800000 }); // checks run in containers, not here
   else {
     chmodSync(work, 0o777); chmodSync(dir, 0o777);
     const envArgs = Object.entries(cleanEnv).map(([k, v]) => `${k}=${v}`);
