@@ -1,6 +1,6 @@
 # DejaDone platform runner
 
-Reruns DejaDone entries' checks on a fresh GitHub-hosted VM. Every run's log is public.
+Reruns DejaDone entries' checks on a fresh GitHub-hosted VM. Run logs are visible to anyone signed in to GitHub; the self-test result and the run summary are public annotations on each run page.
 
 Every run:
 1. **Sandbox self-test** (`sandbox-test.mjs`): 11 escape attempts through the same runner: open a TCP connection, resolve
