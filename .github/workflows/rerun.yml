@@ -1,0 +1,20 @@
+name: DejaDone platform reruns
+on:
+  schedule:
+    - cron: "17 4 * * *"   # daily; GitHub pauses schedules after 60 days without repo activity
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Rerun checks offline
+        run: node platform-runner.mjs --limit 20
+        env:
+          RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
