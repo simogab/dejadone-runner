@@ -91,7 +91,9 @@ for (const { id } of queue.entries) {
     run = sh("sudo", ["unshare", "--net", "--", "sudo", "-u", "nobody", "env", "-i", ...envArgs, process.execPath, ...args]);
     sh("sudo", ["pkill", "-9", "-u", "nobody"]); // nothing the checks started survives to touch the receipt
   }
-  process.stdout.write((run.stdout || "").split("\n").filter((l) => /PASS|FAIL|checks passed|Environment/.test(l)).map((l) => `  ${id}: ${l}`).join("\n") + "\n");
+  process.stdout.write((run.stdout || "").split("\n").filter((l) => /PASS|FAIL|checks passed|Environment|install/.test(l)).map((l) => `  ${id}: ${l}`).join("\n") + "\n");
+  const inst = /install failed[^\n]*/.exec(run.stdout || "");
+  if (inst && process.env.GITHUB_ACTIONS) console.log(`::warning title=${id}::${inst[0].slice(0, 300)}`);
   if (!existsSync(receiptPath)) {
     console.log(`  ${id}: no receipt (${(run.stderr || "").slice(0, 200)})`); bad++;
     if (process.env.GITHUB_ACTIONS) console.log(`::warning title=${id}::no receipt: ${String(run.stderr || run.stdout || "").replace(/\s+/g, " ").slice(-300)}`);
