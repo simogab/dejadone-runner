@@ -3,6 +3,7 @@ network limits. Choose the mode explicitly: mode="docker" isolates (use it in pr
 only bounds resources and warns. Any other value raises: a typo must not fall back to local.
 Raises SandboxError if the container could not be set up: that is not a result of the code."""
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -23,7 +24,11 @@ PROXY_VARS = [v for n in ("HTTP", "HTTPS", "FTP", "NO", "ALL") for v in (f"{n}_P
 
 
 class SandboxError(RuntimeError):
-    """The sandbox did not start. Says nothing about the code."""
+    """The sandbox did not run the code, so there is no result. reason says which part failed:
+    engine_unreachable, engine_protocol_invalid, image_missing or container_start_failed."""
+    def __init__(self, reason, detail=""):
+        super().__init__(f"{reason}: {detail}")
+        self.reason = reason
 
 
 def _limits(cpu_s, mem_mb, file_mb):
@@ -74,8 +79,18 @@ def _docker(*args, timeout=60):
     try:
         r = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise SandboxError(f"docker {args[0]}: {e}") from e
+        raise SandboxError("engine_unreachable", f"docker {args[0]}: {e}") from e
     return r
+
+
+def engine_version():
+    """Asked before every run and never cached: silence is an error, not a yes."""
+    r = _docker("version", "--format", "{{.Server.Version}}")
+    if r.returncode:
+        raise SandboxError("engine_unreachable", r.stderr.strip()[-300:])
+    if not re.match(r"\d+\.\d+", r.stdout.strip()):
+        raise SandboxError("engine_protocol_invalid", f"docker version answered {r.stdout.strip()[:100]!r}")
+    return r.stdout.strip()
 
 
 def run_untrusted(code: str, *, mode: str, timeout_s=10, mem_mb=256, out_mb=1, stdin=""):
@@ -89,20 +104,22 @@ def run_untrusted(code: str, *, mode: str, timeout_s=10, mem_mb=256, out_mb=1, s
     try:
         main_py.write_text(code, encoding="utf-8")
         if mode == "docker":
-            mode_run = "docker"                             # set where it runs, not copied from the argument
+            mode_run, engine = "docker", engine_version()   # set where it runs, not copied from the argument
             main_py.chmod(0o644)                            # the container user must read it, whatever the umask
             # Create first, then start: a timeout can never hit while the container does not exist yet.
             if _docker("image", "inspect", IMAGE).returncode:
                 r = _docker("pull", "-q", IMAGE, timeout=600)
                 if r.returncode:
-                    raise SandboxError(f"docker pull: {r.stderr.strip()[-300:]}")
+                    raise SandboxError("image_missing", r.stderr.strip()[-300:])
             created = True                                  # from here on clean up, even if create itself fails
             r = _docker(*docker_create_args(name, main_py, mem_mb)[1:])
             if r.returncode:
-                raise SandboxError(f"docker create: {r.stderr.strip()[-300:]}")
+                raise SandboxError("container_start_failed", r.stderr.strip()[-300:])
+            if not re.search(r"^[0-9a-f]{64}\s*$", r.stdout, re.M):
+                raise SandboxError("engine_protocol_invalid", f"docker create gave no container id: {r.stdout[:100]!r}")
             cmd, kw = ["docker", "start", "-a", "-i", name], {}
         else:
-            mode_run = "local"
+            mode_run, engine = "local", None
             cmd = [sys.executable, "-I", str(main_py)]      # -I: ignore PYTHON* env, user site
             env = {"PATH": os.defpath, "PYTHONIOENCODING": "utf-8"}
             if os.name == "nt":
@@ -119,24 +136,34 @@ def run_untrusted(code: str, *, mode: str, timeout_s=10, mem_mb=256, out_mb=1, s
         except subprocess.TimeoutExpired:
             timed_out = True
         if mode == "docker":
-            state = _docker("inspect", "-f", "{{.State.StartedAt}}", name).stdout
-            _docker("rm", "-f", name)                       # stops it if it still runs; killing the CLI would not
-            created = False
+            lost = None                                     # no proof that the code ran: raised below, after clean-up
+            try:
+                r = _docker("inspect", "-f", "{{.State.StartedAt}}", name)
+                if r.returncode:
+                    lost = SandboxError("engine_unreachable", r.stderr.strip()[-300:])
+                elif r.stdout.startswith("0001"):           # zero date
+                    lost = SandboxError("container_start_failed", "the container never started")
+                elif not re.match(r"\d{4}-\d\d-\d\d", r.stdout):
+                    lost = SandboxError("engine_protocol_invalid", f"no start time: {r.stdout[:100]!r}")
+                created = bool(_docker("rm", "-f", name).returncode)   # stops it if it still runs; killing the CLI would not
+            except SandboxError as e:
+                lost = lost or e
         elif resource is not None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)         # whole process group, grandchildren too
             except ProcessLookupError:
                 pass
-        if timed_out:
+        if timed_out or (mode == "docker" and lost):
             proc.kill()
         proc.wait()
         for t in (out, err):
             t.join(2)                                       # a leftover grandchild (Windows) may keep the pipe open
-        if mode == "docker" and not timed_out and state.startswith("0001"):   # zero date: it never started
-            raise SandboxError(f"docker start: {bytes(err.buf).decode('utf-8', 'replace').strip()[-300:]}")
+        if mode == "docker" and lost:
+            lost.args = (f"{lost} | docker start: {bytes(err.buf).decode('utf-8', 'replace').strip()[-300:]}",)
+            raise lost
         return {"mode_run": mode_run, "exit_code": proc.returncode, "timed_out": timed_out,
                 "stdout": bytes(out.buf).decode("utf-8", "replace"), "stderr": bytes(err.buf).decode("utf-8", "replace"),
-                "truncated": out.truncated or err.truncated}
+                "truncated": out.truncated or err.truncated, "engine_version": engine}
     finally:
         if created:
             try:

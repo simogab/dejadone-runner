@@ -217,6 +217,54 @@ def missing_engine_is_an_error_not_a_result():
     finally: os.environ["PATH"] = old
     return False, f"returned {r}"
 
+def why(code="print(1)", **kw):
+    """-> the reason of the SandboxError, or the result if the runner claims there is one"""
+    try: r = run(code, **kw)
+    except ru.SandboxError as e: return getattr(e, "reason", f"no reason: {str(e)[:80]}")
+    except Exception as e: return f"no reason: {type(e).__name__}"
+    return f"returned exit_code {r['exit_code']}, timed_out {r['timed_out']}, stdout {r['stdout'][:20]!r}"
+@test
+def result_names_the_engine_version():
+    want, got = sh("docker", "version", "-f", "{{.Server.Version}}").stdout.strip(), run("print(1)").get("engine_version")
+    return want == got, f"{got} / engine says {want}"
+@test
+def docker_that_does_nothing_and_exits_0():
+    old = os.environ["PATH"]
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "docker"; f.write_text("#!/bin/sh\nexit 0\n"); f.chmod(0o755); os.environ["PATH"] = d + os.pathsep + old
+        try: got = why()
+        finally: os.environ["PATH"] = old
+    return got == "engine_protocol_invalid", got
+@test
+def socket_that_accepts_and_closes_twice_in_a_row():
+    import socket
+    first = run("print(1)")["exit_code"]             # a good run first: its engine version must not be reused
+    s = socket.create_server(("127.0.0.1", 0)); hits = []
+    def close_all():
+        while True:
+            try: c, _ = s.accept()
+            except OSError: return
+            hits.append(1); c.close()
+    threading.Thread(target=close_all, daemon=True).start()
+    os.environ["DOCKER_HOST"] = f"tcp://127.0.0.1:{s.getsockname()[1]}"
+    try: a = why(); n = len(hits); b = why(); m = len(hits) - n
+    finally: del os.environ["DOCKER_HOST"]; s.close()
+    return first == 0 and a == b == "engine_unreachable" and n > 0 and m > 0, f"{a} / {b}, connections {n} and {m}"
+@test
+def missing_image_names_its_reason():
+    old, ru.IMAGE = ru.IMAGE, "localhost/dejadone-does-not-exist:1"
+    try: got = why()
+    finally: ru.IMAGE = old
+    return got == "image_missing", got
+if os.environ.get("STOP_ENGINE"):                    # last: takes the engine down while the code runs
+    @test
+    def engine_stopped_in_the_middle_of_a_run():
+        got = []; t = threading.Thread(target=lambda: got.append(why("import time; print('hi', flush=True); time.sleep(30)", timeout_s=25)))
+        t.start(); time.sleep(4); sh("sudo", "systemctl", "stop", "docker.socket", "docker"); t.join(60)
+        sh("sudo", "systemctl", "start", "docker"); left = ours()
+        if left: sh("docker", "rm", "-f", *left)
+        return got == ["engine_unreachable"], f"{got}, containers left after the engine came back: {len(left)}"
+
 bad = [r["name"] for r in results if not r["ok"]]
 print(f"{len(results) - len(bad)}/{len(results)} passed", "| failed: " + ", ".join(bad) if bad else "")
 if os.environ.get("RESULTS"):

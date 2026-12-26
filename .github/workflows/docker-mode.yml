@@ -2,7 +2,7 @@
 name: Docker mode tests
 on:
   push:
-    branches: [main]
+    branches: [main, docker-v6]
     paths: ["docker-mode/**", ".github/workflows/docker-mode.yml"]
   workflow_dispatch:
 permissions:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        file: [run_untrusted_v4.py, run_untrusted.py]
+        file: [run_untrusted_v4.py, run_untrusted_v5.py, run_untrusted.py]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,11 +24,12 @@ jobs:
         run: |
           docker version -f '{{.Server.Version}}'
           python3 -c "import re;print(re.search(r'^IMAGE = \"(.+)\"', open('${{ matrix.file }}').read(), re.M)[1])" | xargs docker pull -q
-          RESULTS=r.json python3 test_docker_mode.py ${{ matrix.file }} || true
+          python3 test_broken_engine.py ${{ matrix.file }} || true
+          STOP_ENGINE=1 RESULTS=r.json python3 test_docker_mode.py ${{ matrix.file }} || true
           python3 - <<'PY'
           import json
           r = json.load(open("r.json"))
           m = "%0A".join(("ok   " if x["ok"] else "FAIL ") + x["name"] + " | " + x["info"].replace("%", "%25").replace("\n", " ") for x in r)
           print(f"::notice title=${{ matrix.file }} {sum(x['ok'] for x in r)}/{len(r)}::{m}")
-          raise SystemExit(any(not x["ok"] for x in r) and "v4" not in "${{ matrix.file }}")
+          raise SystemExit(any(not x["ok"] for x in r) and "_v" not in "${{ matrix.file }}")
           PY
