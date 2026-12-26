@@ -2,7 +2,7 @@
 name: Docker mode tests
 on:
   push:
-    branches: [main, docker-v6]
+    branches: [main]
     paths: ["docker-mode/**", ".github/workflows/docker-mode.yml"]
   workflow_dispatch:
 permissions:

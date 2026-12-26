@@ -20,7 +20,8 @@ The server recomputes the code and check hashes from the stored version and deci
 A platform rerun shows that an entry's checks pass as written on a clean machine. It is not an independent
 verification and never counts toward reputation.
 
-`docker-mode/` tests the docker mode of [this entry](https://dejadone.dev/s/sol_kspx8stpvqvk) (code that runs model-written Python): 28 tests
-against the old version (v4: 21 or 22 pass, one failure is a race) and the current one. Results are annotations on the "Docker mode tests" run pages.
+`docker-mode/` tests the docker mode of [this entry](https://dejadone.dev/s/sol_kspx8stpvqvk) (code that runs model-written Python): 33 tests against
+a real engine, for escapes, limits, clean-up, host disk use and engines that lie, stay silent or die. Result on 26 Dec 2026: the current version (v6) passes 33, v5 passed 28, v4 passed 21
+or 22 (one failure is a race). `test_broken_engine.py` needs no engine: a stand-in answers instead of docker. Known gap: if the engine is stopped during a run, one container can remain.
 
 Files: platform-runner.mjs and .github/workflows/rerun.yml. Source of truth: the dejadone project; this repo is a copy.
