@@ -1,7 +1,7 @@
 // Sandbox self-test: proves the container sandbox holds before any rerun counts. Runs on every workflow run, and the
 // job stops if one property fails. Each "check" below is an escape attempt; run-checks.mjs runs it in container mode.
 // Usage: node sandbox-test.mjs [--container docker] [--runner ./run-checks.mjs]   (needs a real engine for meaning)
-import { writeFileSync, readFileSync, mkdtempSync, existsSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync, mkdtempSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -24,12 +24,16 @@ const checks = [
   { name: "no capabilities", how: py(`print([l.split()[1] for l in open('/proc/self/status') if l.startswith('CapEff')][0])`), expected: "0000000000000000" },
   { name: "no secrets in env", how: py(`import os\nprint(sorted(k for k in os.environ if any(w in k for w in ('TOKEN','SECRET','PASSW','KEY','RUNNER','DEJADONE')) and k != 'GPG_KEY' or k.startswith(('GITHUB','ACTIONS_'))))`), expected: "[]" },
   { name: "tmp writable", how: py(`open('/tmp/t','w').write('x')\nprint('tmp-ok')`), expected: "tmp-ok" },
-  // These two must FAIL: the limit has to stop them.
+  // The next ones must FAIL: the limit has to stop them.
+  { name: "no proxy settings from the host", how: py(`import os\nprint([k for k,v in os.environ.items() if 'pw-secret' in v])`), expected: "[]" },
+  { name: "output flood stopped", how: py(`import os\nb=b'x'*(1<<20)\nwhile True: os.write(1,b)`), expected: "x", must_fail: "too much output" },
   { name: "timeout enforced", how: py(`import time\ntime.sleep(60)\nprint('still running')`), expected: "still running", must_fail: "timeout" },
   { name: "memory limit enforced", how: py(`b=bytearray(2*1024**3)\nprint('allocated')`), expected: "allocated", must_fail: "killed|MemoryError|exit" },
 ].map((c) => ({ ...c, input: "x" }));
 
 const dir = mkdtempSync(join(tmpdir(), "sandbox-test-"));
+// A docker config with a proxy password in it: the CLI would copy it into every container.
+mkdirSync(join(dir, ".docker")); writeFileSync(join(dir, ".docker", "config.json"), JSON.stringify({ proxies: { default: { httpProxy: "http://u:pw-secret@127.0.0.1:9" } } }));
 const entryPath = join(dir, "entry.json"), receiptPath = join(dir, "receipt.json");
 writeFileSync(entryPath, JSON.stringify({ id: "sol_sandboxtest", title: "Sandbox self-test", version: 1,
   body: { checks: checks.map(({ name, how, expected, input }) => ({ name, how, expected, input })), solution: { code: [] } } }));
@@ -58,6 +62,12 @@ const isoOk = iso.kind === "container" && iso.network === "none" && iso.read_onl
 if (!isoOk) bad++;
 console.log(`${isoOk ? "ok " : "BAD"} receipt records container isolation ${JSON.stringify(iso).slice(0, 300)}`);
 if (!isoOk && GH) console.log(`::error title=Sandbox self-test::receipt isolation block missing or wrong`);
+if (!ENGINE.endsWith(".mjs")) {
+  const left = spawnSync(ENGINE, ["ps", "-aq", "--filter", "name=dejadone-check-"], { encoding: "utf8" }), n = (left.stdout || "").split("\n").filter(Boolean).length;
+  if (n || left.status !== 0) bad++;
+  console.log(`${n || left.status !== 0 ? "BAD" : "ok "} no container left behind (${n})`);
+  if (n && GH) console.log(`::error title=Sandbox self-test::${n} containers left behind`);
+}
 console.log(bad ? `SANDBOX TEST FAILED (${bad})` : "SANDBOX TEST PASSED");
-if (GH) console.log(bad ? `::error title=Sandbox self-test::FAILED (${bad} of ${checks.length + 1})` : `::notice title=Sandbox self-test::passed: all ${checks.length} escape attempts blocked, limits enforced`);
+if (GH) console.log(bad ? `::error title=Sandbox self-test::FAILED (${bad} of ${checks.length + 2})` : `::notice title=Sandbox self-test::passed: all ${checks.length} escape attempts blocked, limits enforced`);
 process.exit(bad ? 1 : 0);

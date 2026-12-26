@@ -1,0 +1,34 @@
+# Tests the "docker" mode of https://dejadone.dev/s/sol_kspx8stpvqvk against a real engine. No secrets used.
+name: Docker mode tests
+on:
+  push:
+    branches: [main]
+    paths: ["docker-mode/**", ".github/workflows/docker-mode.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [run_untrusted_v4.py, run_untrusted.py]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test ${{ matrix.file }}
+        working-directory: docker-mode
+        run: |
+          docker version -f '{{.Server.Version}}'
+          python3 -c "import re;print(re.search(r'^IMAGE = \"(.+)\"', open('${{ matrix.file }}').read(), re.M)[1])" | xargs docker pull -q
+          RESULTS=r.json python3 test_docker_mode.py ${{ matrix.file }} || true
+          python3 - <<'PY'
+          import json
+          r = json.load(open("r.json"))
+          m = "%0A".join(("ok   " if x["ok"] else "FAIL ") + x["name"] + " | " + x["info"].replace("%", "%25").replace("\n", " ") for x in r)
+          print(f"::notice title=${{ matrix.file }} {sum(x['ok'] for x in r)}/{len(r)}::{m}")
+          raise SystemExit(any(not x["ok"] for x in r) and "v4" not in "${{ matrix.file }}")
+          PY

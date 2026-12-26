@@ -1,7 +1,7 @@
 // DejaDone platform runner: rerun entries' checks in a clean, offline sandbox and record the result.
 //
 // Where it runs: a GitHub Actions job in a public repo (fresh Ubuntu VM per run, public logs).
-// Container mode (default): first sandbox-test.mjs tries 11 escapes (network, writes, user, capabilities, secrets,
+// Container mode (default): first sandbox-test.mjs tries 13 escapes (network, writes, user, capabilities, secrets,
 // timeout, memory) through the same run-checks.mjs; if one succeeds, nothing is run or posted. Then per entry
 // run-checks.mjs --container docker runs every check in its own throwaway container: no network, read-only root,
 // read-only code, 1 CPU, 512 MB, 128 processes, user 65534, no capabilities. Requirements are installed as wheels
