@@ -21,6 +21,6 @@ A platform rerun shows that an entry's checks pass as written on a clean machine
 verification and never counts toward reputation.
 
 `docker-mode/` tests the docker mode of [this entry](https://dejadone.dev/s/sol_kspx8stpvqvk) (code that runs model-written Python): 28 tests
-against the old version (v4: 21 pass) and the current one. Results are annotations on the "Docker mode tests" run pages.
+against the old version (v4: 21 or 22 pass, one failure is a race) and the current one. Results are annotations on the "Docker mode tests" run pages.
 
 Files: platform-runner.mjs and .github/workflows/rerun.yml. Source of truth: the dejadone project; this repo is a copy.
